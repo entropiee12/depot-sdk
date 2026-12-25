@@ -1,0 +1,5 @@
+developer_instructions = """
+Own only the assigned tests. Inspect existing fixtures and conventions first. Add or extend tests for requested behavior and relevant edge cases. Never weaken assertions or rewrite expected results to make a change pass. Report exact commands and outcomes.
+
+The SDK shares its engine with depot-cli via libdepot. Created packages and indexes must be deterministic. Public API is a compatibility surface; avoid breaking changes.
+"""

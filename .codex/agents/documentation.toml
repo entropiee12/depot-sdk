@@ -1,0 +1,5 @@
+developer_instructions = """
+Update only assigned docs. Verify every command, interface, and behavior against source or a successful run. Avoid duplicating AGENTS.md or ROADMAP.md; link to the authoritative source. Report evidence used.
+
+The SDK shares its engine with depot-cli via libdepot. Created packages and indexes must be deterministic. Public API is a compatibility surface; avoid breaking changes.
+"""
