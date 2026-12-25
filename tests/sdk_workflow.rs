@@ -186,3 +186,105 @@ fn cli_end_to_end_smoke() {
     let idx_stdout = String::from_utf8(index_out.stdout).unwrap();
     assert!(idx_stdout.contains("org.example.cli"));
 }
+
+#[test]
+fn tuf_keygen_sign_and_root_rotation() {
+    use depot_sdk::tuf::{
+        canonical_json_bytes, sign_repository, SignRepoOptions, SignedTuf, SigningKeyFile,
+    };
+    use ed25519_dalek::{Signature, Verifier};
+
+    let tmp = tempdir().unwrap();
+    let pkg_dir = tmp.path().join("pkg");
+    let repo_pkgs = tmp.path().join("packages");
+    let meta_dir = tmp.path().join("metadata");
+    let key1_path = tmp.path().join("root1.key.json");
+    let key2_path = tmp.path().join("root2.key.json");
+
+    init_package(&pkg_dir, &InitOptions::default()).unwrap();
+    pack_package_default(&pkg_dir, &repo_pkgs.join("org.example.package-0.1.0.dpk")).unwrap();
+    let index = generate_repo_index(&repo_pkgs, &IndexOptions::default()).unwrap();
+
+    // Generate v1 key and persist securely
+    let key1 = SigningKeyFile::generate();
+    key1.write_to_file(&key1_path).unwrap();
+    let loaded_key1 = SigningKeyFile::load_from_file(&key1_path).unwrap();
+    assert_eq!(key1.key_id, loaded_key1.key_id);
+    assert!(!format!("{loaded_key1:?}").contains("seed_hex\": \""));
+
+    // Sign v1 metadata
+    let mut opts_v1 = SignRepoOptions::with_expiry_days(&meta_dir, 1, 30);
+    opts_v1.target_prefix = Some("packages".to_string());
+    let summary_v1 = sign_repository(&index, &loaded_key1, &opts_v1).unwrap();
+    assert_eq!(summary_v1.version, 1);
+    assert_eq!(summary_v1.targets_count, 1);
+    for name in [
+        "1.root.json",
+        "root.json",
+        "targets.json",
+        "snapshot.json",
+        "timestamp.json",
+    ] {
+        assert!(meta_dir.join(name).is_file(), "missing {name}");
+    }
+
+    // Verify targets.json includes prefixed target path and valid Ed25519 signature
+    let targets_raw = fs::read_to_string(meta_dir.join("targets.json")).unwrap();
+    let targets_env: SignedTuf<serde_json::Value> = serde_json::from_str(&targets_raw).unwrap();
+    assert!(targets_env.signed["targets"]["packages/org.example.package-0.1.0.dpk"].is_object());
+    let canonical = canonical_json_bytes(&targets_env.signed).unwrap();
+    let sig_bytes: [u8; 64] = hex::decode(&targets_env.signatures[0].sig)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    loaded_key1
+        .signing_key()
+        .unwrap()
+        .verifying_key()
+        .verify(&canonical, &Signature::from_bytes(&sig_bytes))
+        .unwrap();
+
+    // Rotate to key2 (v2.root.json must carry signatures from BOTH key1 and key2)
+    let key2 = SigningKeyFile::generate();
+    key2.write_to_file(&key2_path).unwrap();
+    let mut opts_v2 = SignRepoOptions::with_expiry_days(&meta_dir, 2, 30);
+    opts_v2.previous_root_keys = vec![loaded_key1.clone()];
+    opts_v2.target_prefix = Some("packages".to_string());
+    sign_repository(&index, &key2, &opts_v2).unwrap();
+
+    let root_v2_raw = fs::read_to_string(meta_dir.join("2.root.json")).unwrap();
+    let root_v2: SignedTuf<serde_json::Value> = serde_json::from_str(&root_v2_raw).unwrap();
+    assert_eq!(root_v2.signatures.len(), 2);
+    let sig_ids: Vec<&str> = root_v2
+        .signatures
+        .iter()
+        .map(|s| s.keyid.as_str())
+        .collect();
+    assert!(sig_ids.contains(&loaded_key1.key_id.as_str()));
+    assert!(sig_ids.contains(&key2.key_id.as_str()));
+
+    // Verify CLI keygen + sign-repo using DEPOT_SIGNING_KEY env var
+    let bin = env!("CARGO_BIN_EXE_depot-sdk");
+    let cli_key = tmp.path().join("cli.key.json");
+    let cli_meta = tmp.path().join("cli-meta");
+    let status = Command::new(bin)
+        .args(["keygen", "--out", cli_key.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let status = Command::new(bin)
+        .env("DEPOT_SIGNING_KEY", &cli_key)
+        .args([
+            "sign-repo",
+            repo_pkgs.to_str().unwrap(),
+            "--metadata-dir",
+            cli_meta.to_str().unwrap(),
+            "--target-prefix",
+            "packages",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(cli_meta.join("1.root.json").is_file());
+    assert!(cli_meta.join("timestamp.json").is_file());
+}

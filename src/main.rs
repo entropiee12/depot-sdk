@@ -10,6 +10,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use depot_format::archive::DEFAULT_ZSTD_LEVEL;
 use depot_format::manifest::Architecture;
+use depot_sdk::tuf::{sign_repository, SignRepoOptions, SigningKeyFile};
 use depot_sdk::{
     check_path, generate_repo_index, init_package, inspect_package, pack_package, IndexFormat,
     IndexOptions, InitOptions,
@@ -143,6 +144,39 @@ enum Commands {
         /// Optional base URL prefix for package entries.
         #[arg(long)]
         base_url: Option<String>,
+    },
+    /// Generate a new Ed25519 signing key file (mode 0600 on Unix) for TUF repository signing.
+    Keygen {
+        /// Destination path for the generated private key JSON file.
+        #[arg(short, long)]
+        out: PathBuf,
+    },
+    /// Generate and sign TUF 1.0 repository metadata (root, targets, snapshot, timestamp).
+    #[command(alias = "repo-sign")]
+    SignRepo {
+        /// Directory containing .dpk archives to include in targets metadata.
+        dir: PathBuf,
+        /// Output directory for TUF metadata JSON files.
+        #[arg(long)]
+        metadata_dir: PathBuf,
+        /// Path to the Ed25519 signing key file (or set DEPOT_SIGNING_KEY).
+        #[arg(long, env = "DEPOT_SIGNING_KEY")]
+        key: PathBuf,
+        /// Previous root signing key file for root key rotation (repeatable).
+        #[arg(long = "prev-root-key")]
+        prev_root_keys: Vec<PathBuf>,
+        /// Metadata version number (>= 1).
+        #[arg(long, default_value_t = 1)]
+        meta_version: u64,
+        /// Number of days until metadata expiration.
+        #[arg(long, default_value_t = 30)]
+        expires_days: i64,
+        /// Optional target path prefix inside targets.json (e.g. "packages").
+        #[arg(long)]
+        target_prefix: Option<String>,
+        /// Optional repository display name embedded in index.json.
+        #[arg(long)]
+        repo_name: Option<String>,
     },
 }
 
@@ -316,6 +350,64 @@ fn run(cli: Cli) -> Result<()> {
                 }
             } else {
                 println!("{rendered}");
+            }
+            Ok(())
+        }
+        Commands::Keygen { out } => {
+            let key = SigningKeyFile::generate();
+            key.write_to_file(&out)?;
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "key_file": out.display().to_string(),
+                        "key_id": key.key_id,
+                        "public_key_hex": key.public_key_hex,
+                    })
+                );
+            } else {
+                println!("Generated signing key: {}", out.display());
+                println!("Key ID: {}", key.key_id);
+                println!("Public key: {}", key.public_key_hex);
+            }
+            Ok(())
+        }
+        Commands::SignRepo {
+            dir,
+            metadata_dir,
+            key,
+            prev_root_keys,
+            meta_version,
+            expires_days,
+            target_prefix,
+            repo_name,
+        } => {
+            let signing_key = SigningKeyFile::load_from_file(&key)?;
+            let mut prev_keys = Vec::with_capacity(prev_root_keys.len());
+            for prev_path in prev_root_keys {
+                prev_keys.push(SigningKeyFile::load_from_file(&prev_path)?);
+            }
+            let index = generate_repo_index(
+                &dir,
+                &IndexOptions {
+                    repo_name,
+                    base_url: None,
+                },
+            )?;
+            let mut opts =
+                SignRepoOptions::with_expiry_days(metadata_dir, meta_version, expires_days);
+            opts.previous_root_keys = prev_keys;
+            opts.target_prefix = target_prefix;
+            let summary = sign_repository(&index, &signing_key, &opts)?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                println!(
+                    "Signed TUF metadata v{} ({} targets) in {}",
+                    summary.version, summary.targets_count, summary.metadata_dir
+                );
+                println!("Root key ID: {}", summary.root_key_id);
+                println!("Expires: {}", summary.expires);
             }
             Ok(())
         }

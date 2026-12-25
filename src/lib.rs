@@ -5,6 +5,8 @@
 //! This crate depends only on [`depot_format`] (`Apache-2.0`) and never on
 //! `libdepot` (`GPL-3.0-or-later`).
 
+pub mod tuf;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -223,6 +225,9 @@ pub fn init_package(dir: &Path, opts: &InitOptions) -> Result<PathBuf> {
             abi_version: None,
         },
         dependencies,
+        provides: Vec::new(),
+        conflicts: Vec::new(),
+        replaces: Vec::new(),
         config_files,
         hooks: None,
     };
