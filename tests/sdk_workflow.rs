@@ -288,3 +288,77 @@ fn tuf_keygen_sign_and_root_rotation() {
     assert!(cli_meta.join("1.root.json").is_file());
     assert!(cli_meta.join("timestamp.json").is_file());
 }
+
+#[test]
+fn distribution_manifest_fixtures_are_valid() {
+    use std::path::Path;
+
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/distribution");
+    for name in ["depot", "depot-cli", "libdepot"] {
+        let dir = base.join(name);
+        let report = check_path(&dir).unwrap_or_else(|e| panic!("fixture {name} invalid: {e:#}"));
+        assert!(report.valid);
+        assert_eq!(report.kind, "directory");
+    }
+
+    // Confirm depot.dpk and depot-cli.dpk declare explicit runtime dependency on libdepot with ABI constraint.
+    for client in ["depot", "depot-cli"] {
+        let text = fs::read_to_string(base.join(client).join("depot.toml")).unwrap();
+        let manifest = depot_format::manifest::Manifest::parse(&text).unwrap();
+        let dep = manifest
+            .dependencies
+            .iter()
+            .find(|d| d.id == "org.depot.libdepot")
+            .unwrap_or_else(|| panic!("{client} must depend on org.depot.libdepot"));
+        assert!(!dep.optional);
+        assert_eq!(dep.abi.as_deref(), Some("1"));
+        assert!(dep.version.is_some());
+    }
+}
+
+#[test]
+fn stress_pack_and_index_100_packages_deterministically() {
+    let tmp = tempdir().unwrap();
+    let repo_a = tmp.path().join("repo-a");
+    let repo_b = tmp.path().join("repo-b");
+
+    for i in 0..100u32 {
+        let pkg_dir = tmp.path().join(format!("pkg-{i:03}"));
+        let id = format!("org.example.stress{i:03}");
+        let version = format!("1.{}.0", i % 10);
+        init_package(
+            &pkg_dir,
+            &InitOptions {
+                id: id.clone(),
+                name: format!("Stress Pkg {i}"),
+                version: version.clone(),
+                description: format!("Deterministic stress fixture {i}"),
+                license: Some("Apache-2.0".to_string()),
+                category: Some("utilities".to_string()),
+                tags: vec!["stress".to_string(), format!("batch-{}", i / 25)],
+                architectures: vec![Architecture::Arm64, Architecture::X86_64],
+                android_min: Some(34),
+                abi: None,
+                optional_deps: Vec::new(),
+                config_files: Vec::new(),
+            },
+        )
+        .unwrap();
+        fs::create_dir_all(pkg_dir.join("bin")).unwrap();
+        fs::write(pkg_dir.join("bin/app"), format!("payload-{i}\n")).unwrap();
+
+        let filename = format!("{id}-{version}.dpk");
+        let a = pack_package_default(&pkg_dir, &repo_a.join(&filename)).unwrap();
+        let b = pack_package_default(&pkg_dir, &repo_b.join(&filename)).unwrap();
+        assert_eq!(a.sha256, b.sha256, "non-deterministic pack for {id}");
+        assert_eq!(a.size_bytes, b.size_bytes);
+    }
+
+    let idx_a = generate_repo_index(&repo_a, &IndexOptions::default()).unwrap();
+    let idx_b = generate_repo_index(&repo_b, &IndexOptions::default()).unwrap();
+    assert_eq!(idx_a.packages.len(), 100);
+    assert_eq!(
+        idx_a.to_json_pretty().unwrap(),
+        idx_b.to_json_pretty().unwrap()
+    );
+}

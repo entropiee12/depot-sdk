@@ -1,0 +1,22 @@
+schema = 1
+
+[package]
+id = "org.depot.cli"
+name = "Depot CLI"
+version = "0.1.0"
+description = "Command-line frontend for Depot package management."
+license = "GPL-3.0-or-later"
+category = "utilities"
+tags = ["package-manager", "cli"]
+
+[compatibility]
+android_min = 34
+architectures = ["arm64", "x86_64"]
+root_required = false
+
+[[dependencies]]
+id = "org.depot.libdepot"
+version = "^0.1.0"
+optional = false
+abi = "1"
+reason = "Required runtime package-management engine (never bundled in .dpk distributions)."
