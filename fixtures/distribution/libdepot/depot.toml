@@ -1,0 +1,17 @@
+schema = 1
+
+[package]
+id = "org.depot.libdepot"
+name = "libdepot"
+version = "0.1.0"
+description = "Core package-management engine distributed independently as a versioned native shared library."
+license = "GPL-3.0-or-later"
+category = "libraries"
+tags = ["package-manager", "engine", "native-lib"]
+abi = "1"
+
+[compatibility]
+android_min = 34
+architectures = ["arm64", "x86_64"]
+root_required = false
+abi_version = "1"
