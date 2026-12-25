@@ -1,0 +1,364 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use std::fs;
+use std::process::Command;
+
+use depot_format::manifest::Architecture;
+use depot_sdk::{
+    check_path, generate_repo_index, init_package, inspect_package, pack_package_default,
+    IndexOptions, InitOptions,
+};
+use tempfile::tempdir;
+
+#[test]
+fn init_check_pack_inspect_and_index_workflow() {
+    let tmp = tempdir().unwrap();
+    let pkg_dir = tmp.path().join("hello-pkg");
+    let dist_dir = tmp.path().join("dist");
+    let dpk_a = dist_dir.join("org.example.hello-1.2.3-arm64.dpk");
+    let dpk_b = tmp.path().join("rebuild.dpk");
+
+    // 1. init
+    let manifest_path = init_package(
+        &pkg_dir,
+        &InitOptions {
+            id: "org.example.hello".to_string(),
+            name: "Hello".to_string(),
+            version: "1.2.3".to_string(),
+            description: "Hello world package".to_string(),
+            license: Some("Apache-2.0".to_string()),
+            category: Some("utilities".to_string()),
+            tags: vec!["cli".to_string(), "demo".to_string()],
+            architectures: vec![Architecture::Arm64, Architecture::X86_64],
+            android_min: Some(34),
+            abi: Some("1".to_string()),
+            optional_deps: vec!["org.example.extras".to_string()],
+            config_files: vec!["etc/hello.toml".to_string()],
+        },
+    )
+    .unwrap();
+    assert!(manifest_path.is_file());
+    assert!(pkg_dir.join("etc/hello.toml").is_file());
+
+    // Add a payload file.
+    fs::create_dir_all(pkg_dir.join("bin")).unwrap();
+    fs::write(pkg_dir.join("bin/hello"), b"#!/bin/sh\necho hi\n").unwrap();
+
+    // 2. check directory
+    let dir_check = check_path(&pkg_dir).unwrap();
+    assert!(dir_check.valid);
+    assert_eq!(dir_check.kind, "directory");
+    assert_eq!(dir_check.package_id, "org.example.hello");
+    assert_eq!(dir_check.category.as_deref(), Some("utilities"));
+
+    // 3. pack (twice, verifying determinism)
+    let packed_a = pack_package_default(&pkg_dir, &dpk_a).unwrap();
+    let packed_b = pack_package_default(&pkg_dir, &dpk_b).unwrap();
+    assert_eq!(packed_a.sha256, packed_b.sha256);
+    assert_eq!(packed_a.size_bytes, packed_b.size_bytes);
+    assert_eq!(packed_a.package_id, "org.example.hello");
+    assert!(packed_a.size_bytes > 0);
+
+    // 4. check .dpk
+    let dpk_check = check_path(&dpk_a).unwrap();
+    assert!(dpk_check.valid);
+    assert_eq!(dpk_check.kind, "dpk");
+    assert!(dpk_check.entry_count.unwrap() >= 3);
+
+    // 5. inspect .dpk
+    let inspection = inspect_package(&dpk_a).unwrap();
+    assert_eq!(inspection.sha256, packed_a.sha256);
+    assert_eq!(inspection.manifest.package.id, "org.example.hello");
+    assert_eq!(inspection.manifest.package.abi.as_deref(), Some("1"));
+    assert_eq!(inspection.manifest.dependencies.len(), 1);
+    assert!(inspection.manifest.dependencies[0].optional);
+    assert_eq!(inspection.manifest.config_files.len(), 1);
+    assert!(inspection.manifest.config_files[0].preserve);
+    assert!(inspection.entries.iter().any(|e| e.path == "depot.toml"));
+    assert!(inspection.entries.iter().any(|e| e.path == "bin/hello"));
+
+    // 6. repo index (JSON + TOML)
+    let index = generate_repo_index(
+        &dist_dir,
+        &IndexOptions {
+            repo_name: Some("test-repo".to_string()),
+            base_url: Some("https://example.org/packages".to_string()),
+        },
+    )
+    .unwrap();
+    assert_eq!(index.packages.len(), 1);
+    let entry = &index.packages[0];
+    assert_eq!(entry.id, "org.example.hello");
+    assert_eq!(entry.version, "1.2.3");
+    assert_eq!(entry.sha256, packed_a.sha256);
+    assert_eq!(entry.size_bytes, packed_a.size_bytes);
+    assert_eq!(entry.category.as_deref(), Some("utilities"));
+    assert_eq!(entry.tags, vec!["cli", "demo"]);
+    assert_eq!(entry.abi.as_deref(), Some("1"));
+    assert_eq!(
+        entry.url.as_deref(),
+        Some("https://example.org/packages/org.example.hello-1.2.3-arm64.dpk")
+    );
+
+    let json = index.to_json_pretty().unwrap();
+    assert!(json.contains("\"org.example.hello\""));
+    let toml_text = index.to_toml_string().unwrap();
+    assert!(toml_text.contains("org.example.hello"));
+}
+
+#[test]
+fn check_rejects_missing_manifest() {
+    let tmp = tempdir().unwrap();
+    let err = check_path(tmp.path()).unwrap_err();
+    assert!(format!("{err:#}").contains("depot.toml"));
+}
+
+#[test]
+fn init_refuses_to_overwrite_existing_manifest() {
+    let tmp = tempdir().unwrap();
+    let opts = InitOptions::default();
+    init_package(tmp.path(), &opts).unwrap();
+    let err = init_package(tmp.path(), &opts).unwrap_err();
+    assert!(format!("{err:#}").contains("already exists"));
+}
+
+#[test]
+fn cli_end_to_end_smoke() {
+    let bin = env!("CARGO_BIN_EXE_depot-sdk");
+    let tmp = tempdir().unwrap();
+    let pkg = tmp.path().join("pkg");
+    let out = tmp.path().join("repo/pkg.dpk");
+
+    let status = Command::new(bin)
+        .args([
+            "init",
+            pkg.to_str().unwrap(),
+            "--id",
+            "org.example.cli",
+            "--name",
+            "CLI Demo",
+            "--pkg-version",
+            "0.2.0",
+            "--category",
+            "tools",
+            "--tag",
+            "smoke",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let status = Command::new(bin)
+        .args(["validate", pkg.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let status = Command::new(bin)
+        .args([
+            "build",
+            pkg.to_str().unwrap(),
+            "--out",
+            out.to_str().unwrap(),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let inspect_out = Command::new(bin)
+        .args(["--json", "inspect", out.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(inspect_out.status.success());
+    let stdout = String::from_utf8(inspect_out.stdout).unwrap();
+    assert!(stdout.contains("org.example.cli"));
+
+    let index_out = Command::new(bin)
+        .args([
+            "repo-index",
+            tmp.path().join("repo").to_str().unwrap(),
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert!(index_out.status.success());
+    let idx_stdout = String::from_utf8(index_out.stdout).unwrap();
+    assert!(idx_stdout.contains("org.example.cli"));
+}
+
+#[test]
+fn tuf_keygen_sign_and_root_rotation() {
+    use depot_sdk::tuf::{
+        canonical_json_bytes, sign_repository, SignRepoOptions, SignedTuf, SigningKeyFile,
+    };
+    use ed25519_dalek::{Signature, Verifier};
+
+    let tmp = tempdir().unwrap();
+    let pkg_dir = tmp.path().join("pkg");
+    let repo_pkgs = tmp.path().join("packages");
+    let meta_dir = tmp.path().join("metadata");
+    let key1_path = tmp.path().join("root1.key.json");
+    let key2_path = tmp.path().join("root2.key.json");
+
+    init_package(&pkg_dir, &InitOptions::default()).unwrap();
+    pack_package_default(&pkg_dir, &repo_pkgs.join("org.example.package-0.1.0.dpk")).unwrap();
+    let index = generate_repo_index(&repo_pkgs, &IndexOptions::default()).unwrap();
+
+    // Generate v1 key and persist securely
+    let key1 = SigningKeyFile::generate();
+    key1.write_to_file(&key1_path).unwrap();
+    let loaded_key1 = SigningKeyFile::load_from_file(&key1_path).unwrap();
+    assert_eq!(key1.key_id, loaded_key1.key_id);
+    assert!(!format!("{loaded_key1:?}").contains("seed_hex\": \""));
+
+    // Sign v1 metadata
+    let mut opts_v1 = SignRepoOptions::with_expiry_days(&meta_dir, 1, 30);
+    opts_v1.target_prefix = Some("packages".to_string());
+    let summary_v1 = sign_repository(&index, &loaded_key1, &opts_v1).unwrap();
+    assert_eq!(summary_v1.version, 1);
+    assert_eq!(summary_v1.targets_count, 1);
+    for name in [
+        "1.root.json",
+        "root.json",
+        "targets.json",
+        "snapshot.json",
+        "timestamp.json",
+    ] {
+        assert!(meta_dir.join(name).is_file(), "missing {name}");
+    }
+
+    // Verify targets.json includes prefixed target path and valid Ed25519 signature
+    let targets_raw = fs::read_to_string(meta_dir.join("targets.json")).unwrap();
+    let targets_env: SignedTuf<serde_json::Value> = serde_json::from_str(&targets_raw).unwrap();
+    assert!(targets_env.signed["targets"]["packages/org.example.package-0.1.0.dpk"].is_object());
+    let canonical = canonical_json_bytes(&targets_env.signed).unwrap();
+    let sig_bytes: [u8; 64] = hex::decode(&targets_env.signatures[0].sig)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    loaded_key1
+        .signing_key()
+        .unwrap()
+        .verifying_key()
+        .verify(&canonical, &Signature::from_bytes(&sig_bytes))
+        .unwrap();
+
+    // Rotate to key2 (v2.root.json must carry signatures from BOTH key1 and key2)
+    let key2 = SigningKeyFile::generate();
+    key2.write_to_file(&key2_path).unwrap();
+    let mut opts_v2 = SignRepoOptions::with_expiry_days(&meta_dir, 2, 30);
+    opts_v2.previous_root_keys = vec![loaded_key1.clone()];
+    opts_v2.target_prefix = Some("packages".to_string());
+    sign_repository(&index, &key2, &opts_v2).unwrap();
+
+    let root_v2_raw = fs::read_to_string(meta_dir.join("2.root.json")).unwrap();
+    let root_v2: SignedTuf<serde_json::Value> = serde_json::from_str(&root_v2_raw).unwrap();
+    assert_eq!(root_v2.signatures.len(), 2);
+    let sig_ids: Vec<&str> = root_v2
+        .signatures
+        .iter()
+        .map(|s| s.keyid.as_str())
+        .collect();
+    assert!(sig_ids.contains(&loaded_key1.key_id.as_str()));
+    assert!(sig_ids.contains(&key2.key_id.as_str()));
+
+    // Verify CLI keygen + sign-repo using DEPOT_SIGNING_KEY env var
+    let bin = env!("CARGO_BIN_EXE_depot-sdk");
+    let cli_key = tmp.path().join("cli.key.json");
+    let cli_meta = tmp.path().join("cli-meta");
+    let status = Command::new(bin)
+        .args(["keygen", "--out", cli_key.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let status = Command::new(bin)
+        .env("DEPOT_SIGNING_KEY", &cli_key)
+        .args([
+            "sign-repo",
+            repo_pkgs.to_str().unwrap(),
+            "--metadata-dir",
+            cli_meta.to_str().unwrap(),
+            "--target-prefix",
+            "packages",
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(cli_meta.join("1.root.json").is_file());
+    assert!(cli_meta.join("timestamp.json").is_file());
+}
+
+#[test]
+fn distribution_manifest_fixtures_are_valid() {
+    use std::path::Path;
+
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/distribution");
+    for name in ["depot", "depot-cli", "libdepot"] {
+        let dir = base.join(name);
+        let report = check_path(&dir).unwrap_or_else(|e| panic!("fixture {name} invalid: {e:#}"));
+        assert!(report.valid);
+        assert_eq!(report.kind, "directory");
+    }
+
+    // Confirm depot.dpk and depot-cli.dpk declare explicit runtime dependency on libdepot with ABI constraint.
+    for client in ["depot", "depot-cli"] {
+        let text = fs::read_to_string(base.join(client).join("depot.toml")).unwrap();
+        let manifest = depot_format::manifest::Manifest::parse(&text).unwrap();
+        let dep = manifest
+            .dependencies
+            .iter()
+            .find(|d| d.id == "org.depot.libdepot")
+            .unwrap_or_else(|| panic!("{client} must depend on org.depot.libdepot"));
+        assert!(!dep.optional);
+        assert_eq!(dep.abi.as_deref(), Some("1"));
+        assert!(dep.version.is_some());
+    }
+}
+
+#[test]
+fn stress_pack_and_index_100_packages_deterministically() {
+    let tmp = tempdir().unwrap();
+    let repo_a = tmp.path().join("repo-a");
+    let repo_b = tmp.path().join("repo-b");
+
+    for i in 0..100u32 {
+        let pkg_dir = tmp.path().join(format!("pkg-{i:03}"));
+        let id = format!("org.example.stress{i:03}");
+        let version = format!("1.{}.0", i % 10);
+        init_package(
+            &pkg_dir,
+            &InitOptions {
+                id: id.clone(),
+                name: format!("Stress Pkg {i}"),
+                version: version.clone(),
+                description: format!("Deterministic stress fixture {i}"),
+                license: Some("Apache-2.0".to_string()),
+                category: Some("utilities".to_string()),
+                tags: vec!["stress".to_string(), format!("batch-{}", i / 25)],
+                architectures: vec![Architecture::Arm64, Architecture::X86_64],
+                android_min: Some(34),
+                abi: None,
+                optional_deps: Vec::new(),
+                config_files: Vec::new(),
+            },
+        )
+        .unwrap();
+        fs::create_dir_all(pkg_dir.join("bin")).unwrap();
+        fs::write(pkg_dir.join("bin/app"), format!("payload-{i}\n")).unwrap();
+
+        let filename = format!("{id}-{version}.dpk");
+        let a = pack_package_default(&pkg_dir, &repo_a.join(&filename)).unwrap();
+        let b = pack_package_default(&pkg_dir, &repo_b.join(&filename)).unwrap();
+        assert_eq!(a.sha256, b.sha256, "non-deterministic pack for {id}");
+        assert_eq!(a.size_bytes, b.size_bytes);
+    }
+
+    let idx_a = generate_repo_index(&repo_a, &IndexOptions::default()).unwrap();
+    let idx_b = generate_repo_index(&repo_b, &IndexOptions::default()).unwrap();
+    assert_eq!(idx_a.packages.len(), 100);
+    assert_eq!(
+        idx_a.to_json_pretty().unwrap(),
+        idx_b.to_json_pretty().unwrap()
+    );
+}

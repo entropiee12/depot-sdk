@@ -3,9 +3,26 @@ name = "depot-sdk"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.85"
-license = "MIT OR Apache-2.0"
+license = "Apache-2.0"
 repository = "https://github.com/entropiee12/depot-sdk"
 description = "Developer tooling for authoring Depot packages and repositories."
 
-[dependencies]
+[[bin]]
+name = "depot-sdk"
+path = "src/main.rs"
 
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+depot-format = { git = "https://github.com/entropiee12/depot-format.git", rev = "30d2e7877da8c58facd84e616457aa547ff582d3" }
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+hex = "0.4"
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3"

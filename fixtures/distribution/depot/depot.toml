@@ -1,0 +1,22 @@
+schema = 1
+
+[package]
+id = "org.depot.app"
+name = "Depot"
+version = "0.1.0"
+description = "Depot Android package-manager client distributed as a .dpk (declares libdepot as a runtime dependency)."
+license = "GPL-3.0-or-later"
+category = "system"
+tags = ["package-manager", "android", "client"]
+
+[compatibility]
+android_min = 34
+architectures = ["arm64", "x86_64"]
+root_required = false
+
+[[dependencies]]
+id = "org.depot.libdepot"
+version = "^0.1.0"
+optional = false
+abi = "1"
+reason = "Required runtime package-management engine (never bundled in .dpk distributions)."
