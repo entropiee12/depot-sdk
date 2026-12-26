@@ -1,0 +1,29 @@
+schema = 1
+
+[package]
+id = "org.example.hello-depot"
+name = "Hello Depot"
+version = "1.0.0"
+description = "Minimal sample package demonstrating Depot manifest layout, config preservation, and optional dependencies."
+license = "Apache-2.0"
+category = "utilities"
+tags = ["cli", "example", "sample"]
+homepage = "https://github.com/entropiee12/depot-sdk"
+authors = ["Depot contributors"]
+
+[compatibility]
+android_min = 34
+architectures = ["arm64", "x86_64"]
+root_required = false
+
+[[dependencies]]
+id = "org.depot.libdepot"
+version = "^0.1.0"
+optional = true
+abi = "1"
+reason = "Optional runtime engine integration."
+
+[[config_files]]
+path = "etc/hello-depot.conf"
+preserve = true
+description = "User-editable greeting configuration (preserved on upgrade by default)."

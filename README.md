@@ -3,8 +3,9 @@
 Developer tooling for authoring Depot packages and repositories.
 
 `depot-sdk` provides a library and CLI for scaffolding package directories,
-validating manifests and `.dpk` archives, building deterministic `.dpk`
-packages, inspecting archive contents, and generating repository index metadata.
+normalizing and validating manifests and `.dpk` archives, building deterministic
+`.dpk` packages, inspecting archives, generating repository indexes, and
+signing/verifying local TUF 1.0 repository metadata.
 
 `depot-sdk` is licensed under `Apache-2.0` and depends only on
 [`depot-format`](https://github.com/entropiee12/depot-format) (`Apache-2.0`).
@@ -25,27 +26,23 @@ It has no dependency on `libdepot` (`GPL-3.0-or-later`).
 cargo build
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo test --workspace --locked
 ```
 
 ## Usage
 
+See the concise [authoring guide](docs/authoring.md) and the sample package in
+[`fixtures/sample-app/`](fixtures/sample-app/).
+
 ```sh
-# Scaffold a new package directory with a valid depot.toml
-depot-sdk init my-pkg --version 0.1.0 --category utilities --arch arm64
-
-# Validate a package directory or .dpk archive
+depot-sdk init my-pkg --id org.example.my-pkg --category utilities --arch arm64
 depot-sdk check my-pkg
-depot-sdk check my-pkg-0.1.0-arm64.dpk
-
-# Build a deterministic .dpk archive and print its SHA-256 digest
-depot-sdk pack my-pkg --out dist/my-pkg-0.1.0-arm64.dpk
-
-# Inspect metadata and file listing from a .dpk archive
-depot-sdk inspect dist/my-pkg-0.1.0-arm64.dpk
-
-# Generate repository index metadata (JSON or TOML)
-depot-sdk index dist --format json --out dist/index.json
+depot-sdk pack my-pkg --out dist/packages/my-pkg-0.1.0.dpk
+depot-sdk inspect dist/packages/my-pkg-0.1.0.dpk
+depot-sdk index dist/packages --format json --out dist/index.json
+depot-sdk keygen --out repo.key.json
+depot-sdk sign-repo dist/packages --metadata-dir dist/metadata --target-prefix packages --key repo.key.json
+depot-sdk verify-repo dist/metadata --targets-dir dist
 ```
 
 ## License
