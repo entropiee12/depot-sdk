@@ -9,6 +9,9 @@ license = "Apache-2.0"
 category = "utilities"
 tags = ["cli", "example", "sample"]
 homepage = "https://github.com/entropiee12/depot-sdk"
+icon = "https://example.org/hello-depot/icon.png"
+screenshots = ["https://example.org/hello-depot/screen-1.png"]
+changelog = "1.0.0: Initial sample package release."
 authors = ["Depot contributors"]
 
 [compatibility]

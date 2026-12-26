@@ -239,7 +239,7 @@ dependencies = [
 [[package]]
 name = "depot-format"
 version = "0.1.0"
-source = "git+https://github.com/entropiee12/depot-format.git?rev=0d587e65c06c8cdc8e3d5532b9b0f9b60e099d36#0d587e65c06c8cdc8e3d5532b9b0f9b60e099d36"
+source = "git+https://github.com/entropiee12/depot-format.git?rev=04a12e036c50da1ab94f6dbbeb5ad06c149392a3#04a12e036c50da1ab94f6dbbeb5ad06c149392a3"
 dependencies = [
  "semver",
  "serde",

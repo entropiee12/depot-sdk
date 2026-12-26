@@ -146,6 +146,12 @@ pub struct IndexPackageEntry {
     pub category: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screenshots: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changelog: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub architectures: Vec<Architecture>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -221,6 +227,9 @@ pub fn init_package(dir: &Path, opts: &InitOptions) -> Result<PathBuf> {
             category: opts.category.clone(),
             tags: opts.tags.clone(),
             homepage: None,
+            icon: None,
+            screenshots: Vec::new(),
+            changelog: None,
             authors: Vec::new(),
             abi: opts.abi.clone(),
         },
@@ -472,6 +481,9 @@ pub fn generate_repo_index(dir: &Path, opts: &IndexOptions) -> Result<RepoIndex>
             license: m.package.license,
             category: m.package.category,
             tags: m.package.tags,
+            icon: m.package.icon,
+            screenshots: m.package.screenshots,
+            changelog: m.package.changelog,
             architectures: m.compatibility.architectures,
             android_min: m.compatibility.android_min,
             abi: m.package.abi,
