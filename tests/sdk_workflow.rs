@@ -525,3 +525,36 @@ fn manifest_normalization_deterministic_and_idempotent() {
     .unwrap();
     assert!(pack_package_default(&bad_dir, &tmp.path().join("bad.dpk")).is_err());
 }
+
+#[test]
+fn sample_app_fixture_and_stage_local_repo_script() {
+    use std::path::Path;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let sample_dir = root.join("fixtures/sample-app");
+    let script = root.join("scripts/stage-local-repo.sh");
+    let bin = env!("CARGO_BIN_EXE_depot-sdk");
+    let tmp = tempdir().unwrap();
+    let repo_dir = tmp.path().join("staged-repo");
+
+    let out = Command::new("sh")
+        .env("DEPOT_SDK_BIN", bin)
+        .args([
+            script.to_str().unwrap(),
+            sample_dir.to_str().unwrap(),
+            repo_dir.to_str().unwrap(),
+            "1",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(repo_dir.join("index.json").is_file());
+    assert!(repo_dir.join("packages/sample-app.dpk").is_file());
+    assert!(repo_dir.join("metadata/1.root.json").is_file());
+    assert!(repo_dir.join("metadata/timestamp.json").is_file());
+}
