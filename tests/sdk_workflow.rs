@@ -362,3 +362,80 @@ fn stress_pack_and_index_100_packages_deterministically() {
         idx_b.to_json_pretty().unwrap()
     );
 }
+
+#[test]
+fn verify_repo_valid_rotation_tampered_target_and_bad_sig() {
+    use depot_sdk::tuf::{
+        sign_repository, verify_repository, SignRepoOptions, SigningKeyFile, VerifyRepoOptions,
+    };
+
+    let tmp = tempdir().unwrap();
+    let pkg_dir = tmp.path().join("pkg");
+    let repo_dir = tmp.path().join("repo");
+    let repo_pkgs = repo_dir.join("packages");
+    let meta_dir = repo_dir.join("metadata");
+    let dpk_path = repo_pkgs.join("org.example.package-0.1.0.dpk");
+
+    init_package(&pkg_dir, &InitOptions::default()).unwrap();
+    pack_package_default(&pkg_dir, &dpk_path).unwrap();
+    let index = generate_repo_index(&repo_pkgs, &IndexOptions::default()).unwrap();
+
+    // Sign v1 with key1 and rotate to key2 in v2.
+    let key1 = SigningKeyFile::generate();
+    let key2 = SigningKeyFile::generate();
+    let mut opts_v1 = SignRepoOptions::with_expiry_days(&meta_dir, 1, 30);
+    opts_v1.target_prefix = Some("packages".to_string());
+    sign_repository(&index, &key1, &opts_v1).unwrap();
+
+    let mut opts_v2 = SignRepoOptions::with_expiry_days(&meta_dir, 2, 30);
+    opts_v2.previous_root_keys = vec![key1];
+    opts_v2.target_prefix = Some("packages".to_string());
+    sign_repository(&index, &key2, &opts_v2).unwrap();
+
+    // 1. Valid rotated repo passes both library and CLI (--json).
+    let report = verify_repository(&VerifyRepoOptions::new(&meta_dir)).unwrap();
+    assert!(report.valid);
+    assert_eq!(report.root_version, 2);
+    assert_eq!(report.root_chain_length, 2);
+    assert_eq!(report.targets_verified, 1);
+
+    let bin = env!("CARGO_BIN_EXE_depot-sdk");
+    let out = Command::new(bin)
+        .args(["--json", "verify-repo", meta_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(parsed["valid"], true);
+    assert_eq!(parsed["root_version"], 2);
+    assert_eq!(parsed["targets_verified"], 1);
+
+    // 2. Tampered target file is rejected with non-zero exit.
+    let orig_dpk = fs::read(&dpk_path).unwrap();
+    fs::write(&dpk_path, b"corrupted-target-bytes").unwrap();
+    let err = verify_repository(&VerifyRepoOptions::new(&meta_dir)).unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(msg.contains("length mismatch") || msg.contains("sha256 mismatch"));
+    let bad_target_out = Command::new(bin)
+        .args(["verify-repo", meta_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!bad_target_out.status.success());
+    fs::write(&dpk_path, orig_dpk).unwrap();
+
+    // 3. Invalid signature in targets.json is rejected.
+    let targets_path = meta_dir.join("targets.json");
+    let orig_targets = fs::read_to_string(&targets_path).unwrap();
+    let tampered_targets = orig_targets.replacen("0.1.0", "9.9.9", 1);
+    fs::write(&targets_path, tampered_targets).unwrap();
+    let bad_sig_out = Command::new(bin)
+        .args(["verify-repo", meta_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!bad_sig_out.status.success());
+    fs::write(&targets_path, orig_targets).unwrap();
+}

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -499,5 +499,329 @@ pub fn sign_repository(
         root_key_id: signing_key.key_id.clone(),
         targets_count,
         files_written,
+    })
+}
+
+/// Options for verifying a local TUF 1.0 repository directory via [`verify_repository`].
+#[derive(Debug, Clone)]
+pub struct VerifyRepoOptions {
+    /// Directory containing TUF metadata (`1.root.json`, `targets.json`, `snapshot.json`, `timestamp.json`).
+    pub metadata_dir: PathBuf,
+    /// Optional repository root directory containing target files (defaults to parent of `metadata_dir`).
+    pub targets_dir: Option<PathBuf>,
+    /// Optional explicit trusted `1.root.json` path (defaults to `<metadata_dir>/1.root.json`).
+    pub trusted_root: Option<PathBuf>,
+    /// When `true`, skip verifying target files on disk (metadata chain only).
+    pub metadata_only: bool,
+    /// Reference timestamp used for expiration checks (defaults to `Utc::now()`).
+    pub now: DateTime<Utc>,
+}
+
+impl VerifyRepoOptions {
+    /// Create default verification options for a metadata directory.
+    pub fn new(metadata_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            metadata_dir: metadata_dir.into(),
+            targets_dir: None,
+            trusted_root: None,
+            metadata_only: false,
+            now: Utc::now(),
+        }
+    }
+}
+
+/// Summary returned by [`verify_repository`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifyRepoReport {
+    pub valid: bool,
+    pub metadata_dir: String,
+    pub root_version: u64,
+    pub root_chain_length: usize,
+    pub timestamp_version: u64,
+    pub snapshot_version: u64,
+    pub targets_version: u64,
+    pub targets_verified: usize,
+}
+
+fn verify_role_signatures<T: Serialize>(
+    envelope: &SignedTuf<T>,
+    role: &str,
+    keys: &BTreeMap<String, TufKey>,
+    role_keys: &TufRoleKeys,
+) -> Result<()> {
+    if role_keys.threshold == 0 {
+        bail!("role '{role}' has invalid threshold 0");
+    }
+    let canonical = canonical_json_bytes(&envelope.signed)?;
+    let mut valid_keyids = std::collections::BTreeSet::new();
+    for sig in &envelope.signatures {
+        if !role_keys.keyids.contains(&sig.keyid) {
+            continue;
+        }
+        let Some(tuf_key) = keys.get(&sig.keyid) else {
+            continue;
+        };
+        if tuf_key.keytype != "ed25519" || tuf_key.scheme != "ed25519" {
+            continue;
+        }
+        let expected_id = compute_key_id(tuf_key);
+        if expected_id != sig.keyid {
+            continue;
+        }
+        let pk_bytes: [u8; 32] = hex::decode(&tuf_key.keyval.public)
+            .with_context(|| format!("invalid public key hex for keyid {}", sig.keyid))?
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("public key must be 32 bytes for keyid {}", sig.keyid))?;
+        let sig_bytes: [u8; 64] = hex::decode(&sig.sig)
+            .with_context(|| format!("invalid signature hex for keyid {}", sig.keyid))?
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("signature must be 64 bytes for keyid {}", sig.keyid))?;
+        let verifying_key = VerifyingKey::from_bytes(&pk_bytes)
+            .with_context(|| format!("invalid Ed25519 public key for keyid {}", sig.keyid))?;
+        let signature = Signature::from_bytes(&sig_bytes);
+        if verifying_key.verify(&canonical, &signature).is_ok() {
+            valid_keyids.insert(sig.keyid.clone());
+        }
+    }
+    if (valid_keyids.len() as u64) < role_keys.threshold {
+        bail!(
+            "signature verification failed for role '{role}': {} valid signature(s), threshold {}",
+            valid_keyids.len(),
+            role_keys.threshold
+        );
+    }
+    Ok(())
+}
+
+fn check_not_expired(role: &str, expires_str: &str, now: DateTime<Utc>) -> Result<()> {
+    let expires = DateTime::parse_from_rfc3339(expires_str)
+        .with_context(|| format!("invalid RFC-3339 expiry '{expires_str}' in role '{role}'"))?
+        .with_timezone(&Utc);
+    if expires <= now {
+        bail!("role '{role}' metadata expired at {expires_str}");
+    }
+    Ok(())
+}
+
+fn verify_meta_hash_and_length(name: &str, bytes: &[u8], expected: &TufMetaFile) -> Result<()> {
+    if bytes.len() as u64 != expected.length {
+        bail!(
+            "length mismatch for {name}: expected {} bytes, got {} bytes",
+            expected.length,
+            bytes.len()
+        );
+    }
+    let Some(expected_sha) = expected.hashes.get("sha256") else {
+        bail!("missing sha256 hash entry for {name}");
+    };
+    let actual_sha = sha256_hex(bytes);
+    if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+        bail!("sha256 mismatch for {name}: expected {expected_sha}, got {actual_sha}");
+    }
+    Ok(())
+}
+
+/// Verify a local TUF 1.0 repository directory:
+/// 1. Loads and self-verifies the trusted root (`1.root.json` or explicit override).
+/// 2. Walks sequential root rotations (`2.root.json`, `3.root.json`, ...), verifying
+///    each new root with BOTH the previous root keys and the new root keys.
+/// 3. Verifies `timestamp.json`, `snapshot.json`, and `targets.json` Ed25519 signatures,
+///    expiration timestamps, metadata versions, lengths, and SHA-256 hashes.
+/// 4. Unless `metadata_only` is set, verifies every target file's exact byte length and
+///    SHA-256 digest on disk.
+pub fn verify_repository(opts: &VerifyRepoOptions) -> Result<VerifyRepoReport> {
+    let meta_dir = &opts.metadata_dir;
+    if !meta_dir.is_dir() {
+        bail!("metadata directory does not exist: {}", meta_dir.display());
+    }
+
+    // 1. Load initial trusted root.
+    let initial_root_path = opts
+        .trusted_root
+        .clone()
+        .unwrap_or_else(|| meta_dir.join("1.root.json"));
+    let initial_root_bytes = fs::read(&initial_root_path).with_context(|| {
+        format!(
+            "failed to read trusted root {}",
+            initial_root_path.display()
+        )
+    })?;
+    let mut current_root: SignedTuf<RootBody> = serde_json::from_slice(&initial_root_bytes)
+        .with_context(|| format!("invalid root JSON in {}", initial_root_path.display()))?;
+    if current_root.signed.role_type != "root" {
+        bail!(
+            "invalid _type in {}: expected 'root'",
+            initial_root_path.display()
+        );
+    }
+    let init_role = current_root
+        .signed
+        .roles
+        .get("root")
+        .context("trusted root missing 'root' role")?;
+    verify_role_signatures(&current_root, "root", &current_root.signed.keys, init_role)?;
+
+    // 2. Follow sequential root rotation chain (<N>.root.json).
+    let mut chain_length = 1usize;
+    loop {
+        let next_ver = current_root.signed.version + 1;
+        let next_path = meta_dir.join(format!("{next_ver}.root.json"));
+        if !next_path.is_file() {
+            break;
+        }
+        let next_bytes = fs::read(&next_path)
+            .with_context(|| format!("failed to read {}", next_path.display()))?;
+        let next_root: SignedTuf<RootBody> = serde_json::from_slice(&next_bytes)
+            .with_context(|| format!("invalid root JSON in {}", next_path.display()))?;
+        if next_root.signed.role_type != "root" {
+            bail!("invalid _type in {}: expected 'root'", next_path.display());
+        }
+        if next_root.signed.version != next_ver {
+            bail!(
+                "root version mismatch in {}: expected {next_ver}, got {}",
+                next_path.display(),
+                next_root.signed.version
+            );
+        }
+        let prev_role = current_root
+            .signed
+            .roles
+            .get("root")
+            .context("previous root missing 'root' role")?;
+        verify_role_signatures(
+            &next_root,
+            "root(prev)",
+            &current_root.signed.keys,
+            prev_role,
+        )?;
+        let new_role = next_root
+            .signed
+            .roles
+            .get("root")
+            .context("rotated root missing 'root' role")?;
+        verify_role_signatures(&next_root, "root(new)", &next_root.signed.keys, new_role)?;
+        current_root = next_root;
+        chain_length += 1;
+    }
+
+    // Check final root expiration.
+    check_not_expired("root", &current_root.signed.expires, opts.now)?;
+
+    let root_keys = &current_root.signed.keys;
+    let ts_role = current_root
+        .signed
+        .roles
+        .get("timestamp")
+        .context("root missing 'timestamp' role")?;
+    let snap_role = current_root
+        .signed
+        .roles
+        .get("snapshot")
+        .context("root missing 'snapshot' role")?;
+    let tgt_role = current_root
+        .signed
+        .roles
+        .get("targets")
+        .context("root missing 'targets' role")?;
+
+    // 3. Verify timestamp.json
+    let ts_bytes =
+        fs::read(meta_dir.join("timestamp.json")).context("failed to read timestamp.json")?;
+    let timestamp: SignedTuf<TimestampBody> =
+        serde_json::from_slice(&ts_bytes).context("invalid JSON in timestamp.json")?;
+    if timestamp.signed.role_type != "timestamp" {
+        bail!("invalid _type in timestamp.json: expected 'timestamp'");
+    }
+    verify_role_signatures(&timestamp, "timestamp", root_keys, ts_role)?;
+    check_not_expired("timestamp", &timestamp.signed.expires, opts.now)?;
+
+    // 4. Verify snapshot.json
+    let snap_meta = timestamp
+        .signed
+        .meta
+        .get("snapshot.json")
+        .context("timestamp.json missing meta entry for snapshot.json")?;
+    let snap_bytes =
+        fs::read(meta_dir.join("snapshot.json")).context("failed to read snapshot.json")?;
+    verify_meta_hash_and_length("snapshot.json", &snap_bytes, snap_meta)?;
+    let snapshot: SignedTuf<SnapshotBody> =
+        serde_json::from_slice(&snap_bytes).context("invalid JSON in snapshot.json")?;
+    if snapshot.signed.role_type != "snapshot" {
+        bail!("invalid _type in snapshot.json: expected 'snapshot'");
+    }
+    if snapshot.signed.version != snap_meta.version {
+        bail!(
+            "snapshot.json version mismatch: timestamp expects {}, found {}",
+            snap_meta.version,
+            snapshot.signed.version
+        );
+    }
+    verify_role_signatures(&snapshot, "snapshot", root_keys, snap_role)?;
+    check_not_expired("snapshot", &snapshot.signed.expires, opts.now)?;
+
+    // 5. Verify targets.json
+    let tgt_meta = snapshot
+        .signed
+        .meta
+        .get("targets.json")
+        .context("snapshot.json missing meta entry for targets.json")?;
+    let tgt_bytes =
+        fs::read(meta_dir.join("targets.json")).context("failed to read targets.json")?;
+    verify_meta_hash_and_length("targets.json", &tgt_bytes, tgt_meta)?;
+    let targets: SignedTuf<TargetsBody> =
+        serde_json::from_slice(&tgt_bytes).context("invalid JSON in targets.json")?;
+    if targets.signed.role_type != "targets" {
+        bail!("invalid _type in targets.json: expected 'targets'");
+    }
+    if targets.signed.version != tgt_meta.version {
+        bail!(
+            "targets.json version mismatch: snapshot expects {}, found {}",
+            tgt_meta.version,
+            targets.signed.version
+        );
+    }
+    verify_role_signatures(&targets, "targets", root_keys, tgt_role)?;
+    check_not_expired("targets", &targets.signed.expires, opts.now)?;
+
+    // 6. Verify target files on disk (unless metadata_only).
+    let mut targets_verified = 0usize;
+    if !opts.metadata_only {
+        let base_dir = opts
+            .targets_dir
+            .clone()
+            .or_else(|| meta_dir.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| PathBuf::from("."));
+        for (rel_path, entry) in &targets.signed.targets {
+            let safe_rel = crate::archive_rel_path_check(rel_path)?;
+            let target_path = base_dir.join(safe_rel);
+            let data = fs::read(&target_path)
+                .with_context(|| format!("failed to read target {}", target_path.display()))?;
+            if data.len() as u64 != entry.length {
+                bail!(
+                    "target length mismatch for {rel_path}: expected {} bytes, got {} bytes",
+                    entry.length,
+                    data.len()
+                );
+            }
+            let Some(expected_sha) = entry.hashes.get("sha256") else {
+                bail!("missing sha256 hash for target {rel_path}");
+            };
+            let actual_sha = sha256_hex(&data);
+            if !actual_sha.eq_ignore_ascii_case(expected_sha) {
+                bail!("target sha256 mismatch for {rel_path}: expected {expected_sha}, got {actual_sha}");
+            }
+            targets_verified += 1;
+        }
+    }
+
+    Ok(VerifyRepoReport {
+        valid: true,
+        metadata_dir: meta_dir.display().to_string(),
+        root_version: current_root.signed.version,
+        root_chain_length: chain_length,
+        timestamp_version: timestamp.signed.version,
+        snapshot_version: snapshot.signed.version,
+        targets_version: targets.signed.version,
+        targets_verified,
     })
 }

@@ -24,6 +24,12 @@ use serde::{Deserialize, Serialize};
 /// Crate version, as compiled.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Validate a relative path using `depot-format` rules (blocks traversal and absolute paths).
+pub(crate) fn archive_rel_path_check(raw: &str) -> Result<String> {
+    depot_format::archive::validate_and_normalize_path(raw)
+        .map_err(|e| anyhow::anyhow!("invalid target path '{raw}': {e}"))
+}
+
 /// Options for scaffolding a new package directory via [`init_package`].
 #[derive(Debug, Clone)]
 pub struct InitOptions {

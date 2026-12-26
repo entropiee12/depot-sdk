@@ -10,7 +10,9 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use depot_format::archive::DEFAULT_ZSTD_LEVEL;
 use depot_format::manifest::Architecture;
-use depot_sdk::tuf::{sign_repository, SignRepoOptions, SigningKeyFile};
+use depot_sdk::tuf::{
+    sign_repository, verify_repository, SignRepoOptions, SigningKeyFile, VerifyRepoOptions,
+};
 use depot_sdk::{
     check_path, generate_repo_index, init_package, inspect_package, pack_package, IndexFormat,
     IndexOptions, InitOptions,
@@ -177,6 +179,21 @@ enum Commands {
         /// Optional repository display name embedded in index.json.
         #[arg(long)]
         repo_name: Option<String>,
+    },
+    /// Verify a local TUF 1.0 repository (root chain, Ed25519 signatures, expiry, target digests).
+    #[command(alias = "repo-verify")]
+    VerifyRepo {
+        /// Directory containing TUF metadata JSON files (1.root.json, targets.json, snapshot.json, timestamp.json).
+        metadata_dir: PathBuf,
+        /// Optional repository directory containing target files (defaults to parent of metadata_dir).
+        #[arg(long)]
+        targets_dir: Option<PathBuf>,
+        /// Optional explicit trusted 1.root.json path.
+        #[arg(long)]
+        trusted_root: Option<PathBuf>,
+        /// Skip verifying target files on disk (verify metadata chain only).
+        #[arg(long)]
+        metadata_only: bool,
     },
 }
 
@@ -408,6 +425,33 @@ fn run(cli: Cli) -> Result<()> {
                 );
                 println!("Root key ID: {}", summary.root_key_id);
                 println!("Expires: {}", summary.expires);
+            }
+            Ok(())
+        }
+        Commands::VerifyRepo {
+            metadata_dir,
+            targets_dir,
+            trusted_root,
+            metadata_only,
+        } => {
+            let mut opts = VerifyRepoOptions::new(metadata_dir);
+            opts.targets_dir = targets_dir;
+            opts.trusted_root = trusted_root;
+            opts.metadata_only = metadata_only;
+            let report = verify_repository(&opts)?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "OK: verified TUF repo at {} (root v{}, chain {}, timestamp v{}, snapshot v{}, targets v{}, {} target file(s))",
+                    report.metadata_dir,
+                    report.root_version,
+                    report.root_chain_length,
+                    report.timestamp_version,
+                    report.snapshot_version,
+                    report.targets_version,
+                    report.targets_verified
+                );
             }
             Ok(())
         }
