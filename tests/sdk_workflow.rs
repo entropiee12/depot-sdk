@@ -557,4 +557,15 @@ fn sample_app_fixture_and_stage_local_repo_script() {
     assert!(repo_dir.join("packages/sample-app.dpk").is_file());
     assert!(repo_dir.join("metadata/1.root.json").is_file());
     assert!(repo_dir.join("metadata/timestamp.json").is_file());
+
+    // Confirm rich metadata (icon, screenshots, changelog) flows into index.json.
+    let idx_text = fs::read_to_string(repo_dir.join("index.json")).unwrap();
+    let idx: serde_json::Value = serde_json::from_str(&idx_text).unwrap();
+    let pkg = &idx["packages"][0];
+    assert_eq!(pkg["icon"], "https://example.org/hello-depot/icon.png");
+    assert_eq!(
+        pkg["screenshots"][0],
+        "https://example.org/hello-depot/screen-1.png"
+    );
+    assert_eq!(pkg["changelog"], "1.0.0: Initial sample package release.");
 }
