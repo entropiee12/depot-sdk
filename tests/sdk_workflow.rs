@@ -439,3 +439,89 @@ fn verify_repo_valid_rotation_tampered_target_and_bad_sig() {
     assert!(!bad_sig_out.status.success());
     fs::write(&targets_path, orig_targets).unwrap();
 }
+
+#[test]
+fn manifest_normalization_deterministic_and_idempotent() {
+    use depot_format::manifest::Manifest;
+
+    let tmp = tempdir().unwrap();
+    let dir_a = tmp.path().join("pkg-a");
+    let dir_b = tmp.path().join("pkg-b");
+
+    // Different input orders for tags, architectures, and config_files must yield identical depot.toml.
+    init_package(
+        &dir_a,
+        &InitOptions {
+            id: "org.example.norm".to_string(),
+            name: "Norm".to_string(),
+            version: "1.0.0".to_string(),
+            description: "Normalized manifest test".to_string(),
+            license: Some("Apache-2.0".to_string()),
+            category: Some("utilities".to_string()),
+            tags: vec!["zeta".to_string(), "alpha".to_string(), "beta".to_string()],
+            architectures: vec![Architecture::X86_64, Architecture::Arm64],
+            android_min: Some(34),
+            abi: None,
+            optional_deps: Vec::new(),
+            config_files: vec!["etc/z.conf".to_string(), "etc/a.conf".to_string()],
+        },
+    )
+    .unwrap();
+
+    init_package(
+        &dir_b,
+        &InitOptions {
+            id: "org.example.norm".to_string(),
+            name: "Norm".to_string(),
+            version: "1.0.0".to_string(),
+            description: "Normalized manifest test".to_string(),
+            license: Some("Apache-2.0".to_string()),
+            category: Some("utilities".to_string()),
+            tags: vec![
+                "beta".to_string(),
+                "zeta".to_string(),
+                "alpha".to_string(),
+                "alpha".to_string(),
+            ],
+            architectures: vec![Architecture::Arm64, Architecture::X86_64],
+            android_min: Some(34),
+            abi: None,
+            optional_deps: Vec::new(),
+            config_files: vec!["etc/a.conf".to_string(), "etc/z.conf".to_string()],
+        },
+    )
+    .unwrap();
+
+    let toml_a = fs::read_to_string(dir_a.join("depot.toml")).unwrap();
+    let toml_b = fs::read_to_string(dir_b.join("depot.toml")).unwrap();
+    assert_eq!(
+        toml_a, toml_b,
+        "normalized manifests must match byte-for-byte"
+    );
+
+    // Idempotency check
+    let mut parsed = Manifest::parse(&toml_a).unwrap();
+    let once = parsed.clone().normalized();
+    parsed.normalize();
+    parsed.normalize();
+    assert_eq!(once, parsed);
+    assert!(parsed.validate().is_ok());
+
+    // check_path returns normalized ordering even for an unordered manifest on disk
+    let report = check_path(&dir_a).unwrap();
+    assert_eq!(report.tags, vec!["alpha", "beta", "zeta"]);
+    assert_eq!(
+        report.architectures,
+        vec![Architecture::Arm64, Architecture::X86_64]
+    );
+
+    // pack_package_default still validates and refuses invalid manifests
+    let bad_dir = tmp.path().join("bad");
+    fs::create_dir_all(&bad_dir).unwrap();
+    fs::write(
+        bad_dir.join("depot.toml"),
+        "schema = 1\n[package]\nid = \"BAD\"\nname = \"Bad\"\nversion = \"not-semver\"\ndescription = \"x\"\n",
+    )
+    .unwrap();
+    assert!(pack_package_default(&bad_dir, &tmp.path().join("bad.dpk")).is_err());
+}

@@ -210,7 +210,7 @@ pub fn init_package(dir: &Path, opts: &InitOptions) -> Result<PathBuf> {
         })
         .collect();
 
-    let manifest = Manifest {
+    let mut manifest = Manifest {
         schema: SCHEMA_VERSION,
         package: Package {
             id: opts.id.clone(),
@@ -238,6 +238,7 @@ pub fn init_package(dir: &Path, opts: &InitOptions) -> Result<PathBuf> {
         hooks: None,
     };
 
+    manifest.normalize();
     manifest
         .validate()
         .context("generated manifest failed validation")?;
@@ -283,8 +284,15 @@ pub fn check_path(path: &Path) -> Result<CheckReport> {
         }
         let text = fs::read_to_string(&manifest_path)
             .with_context(|| format!("failed to read {}", manifest_path.display()))?;
-        let manifest = Manifest::parse(&text)
+        let mut manifest = Manifest::parse(&text)
             .with_context(|| format!("invalid manifest {}", manifest_path.display()))?;
+        manifest.normalize();
+        manifest.validate().with_context(|| {
+            format!(
+                "normalized manifest failed validation: {}",
+                manifest_path.display()
+            )
+        })?;
 
         return Ok(CheckReport {
             path: path.display().to_string(),
@@ -333,8 +341,15 @@ pub fn pack_package(src_dir: &Path, out_path: &Path, compression_level: i32) -> 
     }
     let manifest_text = fs::read_to_string(&manifest_path)
         .with_context(|| format!("failed to read {}", manifest_path.display()))?;
-    let _manifest = Manifest::parse(&manifest_text)
+    let mut manifest = Manifest::parse(&manifest_text)
         .with_context(|| format!("invalid manifest {}", manifest_path.display()))?;
+    manifest.normalize();
+    manifest.validate().with_context(|| {
+        format!(
+            "normalized manifest failed validation: {}",
+            manifest_path.display()
+        )
+    })?;
 
     if let Some(parent) = out_path.parent() {
         if !parent.as_os_str().is_empty() {
