@@ -569,3 +569,63 @@ fn sample_app_fixture_and_stage_local_repo_script() {
     );
     assert_eq!(pkg["changelog"], "1.0.0: Initial sample package release.");
 }
+
+#[test]
+fn wave4_multi_version_catalog_pack_sign_and_verify() {
+    use std::path::Path;
+
+    use depot_sdk::tuf::{
+        sign_repository, verify_repository, SignRepoOptions, SigningKeyFile, VerifyRepoOptions,
+    };
+
+    let catalog_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/catalog");
+    let entries = [
+        "notes-1.0.0",
+        "notes-2.0.0",
+        "libtext-1.0.0",
+        "libtext-2.0.0",
+        "alt-editor-1.0.0",
+    ];
+
+    let tmp = tempdir().unwrap();
+    let pkgs_a = tmp.path().join("repo-a/packages");
+    let pkgs_b = tmp.path().join("repo-b/packages");
+    let meta_a = tmp.path().join("repo-a/metadata");
+
+    for name in entries {
+        let dir = catalog_root.join(name);
+        let check = check_path(&dir).unwrap_or_else(|e| panic!("{name} invalid: {e:#}"));
+        assert!(check.valid);
+        let out_a = pkgs_a.join(format!("{name}.dpk"));
+        let out_b = pkgs_b.join(format!("{name}.dpk"));
+        let a = pack_package_default(&dir, &out_a).unwrap();
+        let b = pack_package_default(&dir, &out_b).unwrap();
+        assert_eq!(a.sha256, b.sha256, "non-deterministic pack for {name}");
+    }
+
+    let index = generate_repo_index(&pkgs_a, &IndexOptions::default()).unwrap();
+    assert_eq!(index.packages.len(), 5);
+
+    // Rich metadata preserved for multi-version entries.
+    let notes_v2 = index
+        .packages
+        .iter()
+        .find(|p| p.id == "org.example.notes" && p.version == "2.0.0")
+        .unwrap();
+    assert_eq!(notes_v2.category.as_deref(), Some("productivity"));
+    assert_eq!(notes_v2.screenshots.len(), 2);
+    assert!(notes_v2
+        .changelog
+        .as_deref()
+        .unwrap()
+        .contains("Instant search"));
+
+    let key = SigningKeyFile::generate();
+    let mut sign_opts = SignRepoOptions::with_expiry_days(&meta_a, 1, 30);
+    sign_opts.target_prefix = Some("packages".to_string());
+    sign_repository(&index, &key, &sign_opts).unwrap();
+
+    let report = verify_repository(&VerifyRepoOptions::new(&meta_a)).unwrap();
+    assert!(report.valid);
+    assert_eq!(report.targets_verified, 5);
+}

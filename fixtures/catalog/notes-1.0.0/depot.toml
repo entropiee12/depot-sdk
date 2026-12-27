@@ -1,0 +1,31 @@
+schema = 1
+
+[package]
+id = "org.example.notes"
+name = "Notes"
+version = "1.0.0"
+description = "Lightweight plain-text note manager."
+license = "Apache-2.0"
+category = "productivity"
+tags = ["markdown", "notes", "text"]
+homepage = "https://example.org/notes"
+icon = "https://example.org/notes/icon.png"
+screenshots = ["https://example.org/notes/v1-home.png"]
+changelog = "1.0.0: Initial release with Markdown notes."
+authors = ["Example Maintainers"]
+
+[compatibility]
+android_min = 34
+architectures = ["arm64", "x86_64"]
+root_required = false
+
+[[dependencies]]
+id = "org.example.libtext"
+version = "^1.0.0"
+optional = false
+abi = "1"
+
+[[config_files]]
+path = "etc/notes.toml"
+preserve = true
+description = "User note preferences."

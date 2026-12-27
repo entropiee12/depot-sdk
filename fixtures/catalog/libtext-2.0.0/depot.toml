@@ -1,0 +1,21 @@
+schema = 1
+provides = ["org.example.text-engine"]
+
+[package]
+id = "org.example.libtext"
+name = "libtext"
+version = "2.0.0"
+description = "Shared text indexing library (ABI 2)."
+license = "Apache-2.0"
+category = "libraries"
+tags = ["library", "search", "text"]
+homepage = "https://example.org/libtext"
+changelog = "2.0.0: Improved full-text index (ABI 2)."
+authors = ["Example Maintainers"]
+abi = "2"
+
+[compatibility]
+android_min = 34
+architectures = ["arm64", "x86_64"]
+root_required = false
+abi_version = "2"
