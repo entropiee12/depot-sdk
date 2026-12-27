@@ -1,0 +1,24 @@
+schema = 1
+
+[package]
+id = "org.example.alt-editor"
+name = "Alt Editor"
+version = "1.0.0"
+description = "Alternative note editor conflicting with Notes 1.x."
+license = "Apache-2.0"
+category = "productivity"
+tags = ["editor", "notes"]
+homepage = "https://example.org/alt-editor"
+icon = "https://example.org/alt-editor/icon.png"
+changelog = "1.0.0: Initial release."
+authors = ["Example Maintainers"]
+
+[[conflicts]]
+id = "org.example.notes"
+version = "^1.0.0"
+reason = "Both claim the default notes shortcut in 1.x."
+
+[compatibility]
+android_min = 34
+architectures = ["arm64", "x86_64"]
+root_required = false
