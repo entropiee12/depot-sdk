@@ -629,3 +629,37 @@ fn wave4_multi_version_catalog_pack_sign_and_verify() {
     assert!(report.valid);
     assert_eq!(report.targets_verified, 5);
 }
+
+#[test]
+fn wave5_build_distribution_dpks_script_smoke() {
+    use std::path::Path;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let script = root.join("scripts/build-distribution-dpks.sh");
+    let fixtures = root.join("fixtures/distribution");
+    let bin = env!("CARGO_BIN_EXE_depot-sdk");
+    let tmp = tempdir().unwrap();
+    let out_dir = tmp.path().join("dist-dpks");
+
+    let out = Command::new("sh")
+        .env("DEPOT_SDK_BIN", bin)
+        .env("DEPOT_FIXTURES_DIR", &fixtures)
+        .args([script.to_str().unwrap(), out_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    for pkg in ["libdepot.dpk", "depot-cli.dpk", "depot.dpk"] {
+        assert!(
+            out_dir.join("packages").join(pkg).is_file(),
+            "missing {pkg}"
+        );
+    }
+    assert!(out_dir.join("index.json").is_file());
+    assert!(out_dir.join("metadata/1.root.json").is_file());
+    assert!(out_dir.join("metadata/timestamp.json").is_file());
+}
